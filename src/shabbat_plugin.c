@@ -527,6 +527,13 @@ MANDAGRAM_EXPORT const PluginMetadata* mandagram_plugin_metadata(void) {
 }
 
 MANDAGRAM_EXPORT bool mandagram_plugin_init(const PluginApi* api) {
+    /* The host may call init again before deinit. Keep a single worker and hook. */
+#ifdef _WIN32
+    if (s_thread) return true;
+#else
+    if (s_thread_started) return true;
+#endif
+
     if (api && api->log_info) {
         api->log_info("Shabbat", "Shabbat Enforcer v2.0 (Overlay Mode) успешно активирован.");
     }

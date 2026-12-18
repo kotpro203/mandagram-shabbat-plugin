@@ -23,9 +23,11 @@ windows: $(OUT_DIR)
 
 both: linux windows
 
-test: $(OUT_DIR)
+test: linux
 	$(CC) $(CFLAGS) tests/x11_overlay_test.c -o $(OUT_DIR)/x11_overlay_test -lpthread -lX11
 	$(OUT_DIR)/x11_overlay_test
+	$(CC) $(CFLAGS) tests/plugin_lifecycle_test.c $(LIB_LINUX) -o $(OUT_DIR)/plugin_lifecycle_test
+	DISPLAY= $(OUT_DIR)/plugin_lifecycle_test
 
 clean:
 	rm -rf $(OUT_DIR)
