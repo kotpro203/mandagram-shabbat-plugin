@@ -23,7 +23,11 @@ windows: $(OUT_DIR)
 
 both: linux windows
 
+test: $(OUT_DIR)
+	$(CC) $(CFLAGS) tests/x11_overlay_test.c -o $(OUT_DIR)/x11_overlay_test -lpthread -lX11
+	$(OUT_DIR)/x11_overlay_test
+
 clean:
 	rm -rf $(OUT_DIR)
 
-.PHONY: all linux windows both clean
+.PHONY: all linux windows both test clean

@@ -291,40 +291,68 @@ static Display* s_display = NULL;
 static Window s_overlay_win = 0;
 static bool s_is_locked = false;
 
-/* Поиск окна MandaGram по атрибуту _NET_WM_PID */
+/* _NET_WM_PID is a 32-bit CARDINAL, returned by Xlib as an unsigned long. */
+static bool is_app_window(Display* dpy, Window window, Atom atom_pid, pid_t pid) {
+    Atom actual_type;
+    int actual_format;
+    unsigned long nitems, bytes_after;
+    unsigned char* prop = NULL;
+    int result = XGetWindowProperty(dpy, window, atom_pid, 0, 1, False,
+                                    XA_CARDINAL, &actual_type, &actual_format,
+                                    &nitems, &bytes_after, &prop);
+    bool same_pid = result == Success && prop && actual_type == XA_CARDINAL &&
+                    actual_format == 32 && nitems == 1 && bytes_after == 0 &&
+                    *(const unsigned long*)prop == (unsigned long)pid;
+    if (prop) XFree(prop);
+    if (!same_pid) return false;
+
+    XWindowAttributes attrs;
+    return XGetWindowAttributes(dpy, window, &attrs) &&
+           attrs.map_state == IsViewable && attrs.width > 300 && attrs.height > 200;
+}
+
 static Window find_app_window(Display* dpy, Window root, pid_t pid) {
     Atom atom_pid = XInternAtom(dpy, "_NET_WM_PID", True);
-    if (atom_pid == None) return 0;
+    if (atom_pid == None) return None;
 
-    Window root_ret, parent_ret;
-    Window* children = NULL;
-    unsigned int nchildren = 0;
-    Window target = 0;
-
-    if (XQueryTree(dpy, root, &root_ret, &parent_ret, &children, &nchildren) && children) {
-        for (int i = (int)nchildren - 1; i >= 0; --i) {
-            Atom actual_type;
-            int actual_format;
-            unsigned long nitems, bytes_after;
-            unsigned char* prop = NULL;
-            if (XGetWindowProperty(dpy, children[i], atom_pid, 0, 1, False,
-                                   XA_CARDINAL, &actual_type, &actual_format,
-                                   &nitems, &bytes_after, &prop) == Success && prop) {
-                pid_t win_pid = *(pid_t*)prop;
-                XFree(prop);
-                if (win_pid == pid) {
-                    XWindowAttributes attrs;
-                    if (XGetWindowAttributes(dpy, children[i], &attrs) &&
-                        attrs.map_state == IsViewable &&
-                        attrs.width > 300 && attrs.height > 200) {
-                        target = children[i];
-                        break;
-                    }
+    /* Reparenting window managers keep application windows inside WM frames. */
+    Atom atom_clients = XInternAtom(dpy, "_NET_CLIENT_LIST_STACKING", True);
+    if (atom_clients != None) {
+        Atom actual_type;
+        int actual_format;
+        unsigned long nitems, bytes_after;
+        unsigned char* prop = NULL;
+        int result = XGetWindowProperty(dpy, root, atom_clients, 0, 4096, False,
+                                        XA_WINDOW, &actual_type, &actual_format,
+                                        &nitems, &bytes_after, &prop);
+        Window target = None;
+        if (result == Success && prop && actual_type == XA_WINDOW && actual_format == 32) {
+            const Window* clients = (const Window*)prop;
+            for (unsigned long i = nitems; i > 0; --i) {
+                if (is_app_window(dpy, clients[i - 1], atom_pid, pid)) {
+                    target = clients[i - 1];
+                    break;
                 }
             }
         }
-        XFree(children);
+        if (prop) XFree(prop);
+        if (target != None) return target;
     }
+
+    /* Fallback for an X server without an EWMH window manager. */
+    Window root_ret, parent_ret;
+    Window* children = NULL;
+    unsigned int nchildren = 0;
+    Window target = None;
+    if (XQueryTree(dpy, root, &root_ret, &parent_ret, &children, &nchildren) && children) {
+        for (unsigned int i = nchildren; i > 0; --i) {
+            if (is_app_window(dpy, children[i - 1], atom_pid, pid)) {
+                target = children[i - 1];
+                break;
+            }
+        }
+    }
+    if (children) XFree(children);
     return target;
 }
 
@@ -387,18 +415,16 @@ static void ShowShabbatLockLinux(void) {
     Window root = RootWindow(s_display, screen);
     Window target = find_app_window(s_display, root, getpid());
 
-    int x = 0, y = 0;
-    int width = DisplayWidth(s_display, screen);
-    int height = DisplayHeight(s_display, screen);
+    /* Never cover the desktop while MandaGram is still starting or hidden. */
+    if (target == None) return;
 
-    if (target != 0) {
-        XWindowAttributes wa;
-        if (XGetWindowAttributes(s_display, target, &wa)) {
-            Window child;
-            XTranslateCoordinates(s_display, target, root, 0, 0, &x, &y, &child);
-            width = wa.width;
-            height = wa.height;
-        }
+    int x, y;
+    Window child;
+    XWindowAttributes wa;
+    if (!XGetWindowAttributes(s_display, target, &wa) ||
+        wa.map_state != IsViewable ||
+        !XTranslateCoordinates(s_display, target, root, 0, 0, &x, &y, &child)) {
+        return;
     }
 
     XSetWindowAttributes attrs;
@@ -407,7 +433,7 @@ static void ShowShabbatLockLinux(void) {
     attrs.event_mask = ExposureMask | KeyPressMask | ButtonPressMask | StructureNotifyMask;
 
     s_overlay_win = XCreateWindow(
-        s_display, root, x, y, (unsigned int)width, (unsigned int)height, 0,
+        s_display, root, x, y, (unsigned int)wa.width, (unsigned int)wa.height, 0,
         CopyFromParent, InputOutput, CopyFromParent,
         CWOverrideRedirect | CWBackPixel | CWEventMask, &attrs
     );
